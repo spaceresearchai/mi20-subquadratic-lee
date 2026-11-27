@@ -1,0 +1,10 @@
+lean/.lake/
+__pycache__/
+*.pyc
+*.log
+*.aux
+*.out
+zenodo_draft.json
+zenodo_published.json
+zenodo_v3_*.json
+mi20_verification_bundle.zip
