@@ -3,7 +3,7 @@
 **Author:** Marcio Díaz ([Space Research AI](https://spaceresearch.ai), `marcio.diaz@gmail.com`)  
 **Date:** November 27, 2026  
 **Target:** Open Problem **MI-20** (*Sharp subquadratic Lee constants for sums of matrices*) in [OpenProblemsInNLA](https://github.com/ajt60gaibb/OpenProblemsInNLA/blob/main/matrix-inequalities-and-norms/MI-20/README.md)  
-**Version 1 Record:** Zenodo DOI `10.5281/zenodo.24591861` (archived in upstream `OpenProblemsInNLA` PR #397)
+**Zenodo Version 3 Record:** DOI [`10.5281/zenodo.24608035`](https://doi.org/10.5281/zenodo.24608035) (Concept DOI [`10.5281/zenodo.24591860`](https://doi.org/10.5281/zenodo.24591860); Version 1 DOI `10.5281/zenodo.24591861` archived in upstream `OpenProblemsInNLA` PR #397)
 
 ## Scope and Status
 
