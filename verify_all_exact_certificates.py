@@ -3,9 +3,9 @@
 verify_all_exact_certificates.py
 ================================
 Author:      Marcio Díaz (Space Research AI, https://spaceresearch.ai, marcio.diaz@gmail.com)
-Date:        November 27, 2026
+Date:        November 28, 2026
 Purpose:     100% ZERO-FLOATING-POINT, ZERO-EXTERNAL-DEPENDENCY master verifier for ALL
-             exact rational certificates of Open Problem MI-20 (Version 4):
+             exact rational certificates of Open Problem MI-20 (Version 5):
                - Suite 1 (Theorem 4): Small-integer 2x3 witnesses at p = 3/2, 4/3, 5/4
                - Suite 2 (Theorem 11): World-record 42x42 self-similar tree lower bounds
                    * C_{4/3,2}(inf) > 1.0183715755  (beats Holden's 1.018371575)
@@ -17,6 +17,18 @@ Purpose:     100% ZERO-FLOATING-POINT, ZERO-EXTERNAL-DEPENDENCY master verifier 
                    * p = 3/2, m = 2: Lam <= 890677/200000 => C_{3/2,2}(inf) <= (890677/800000)^(1/3)
                                      = 1.0364382131... (7,795x tighter than Holden's 1.04458345)
                - Suite 4: Negative tamper tests & literal noncommuting rational matrix sanity check
+               - Suite 5 (Theorem 17): Unconditional Continuous-Interval Zero-Float Bernstein
+                 Multi-Summand World Records (m = 3, 4 at p = 4/3, 3/2; clearing V4 Thm 10B/10C):
+                   * p = 4/3, m = 3 (d=5,  8 subintervals): C_{4/3,3}(inf) <= 1.0320685149 (4.26x)
+                   * p = 4/3, m = 4 (d=5, 11 subintervals): C_{4/3,4}(inf) <= 1.0430768362 (4.06x)
+                   * p = 3/2, m = 3 (d=7,  5 subintervals): C_{3/2,3}(inf) <= 1.0633400433 (5.91x)
+                   * p = 3/2, m = 4 (d=7,  4 subintervals): C_{3/2,4}(inf) <= 1.0850902727 (4.36x)
+               - Suite 6 (Theorem 22): Unconditional Zero-Float Full-V4-Enclosure Top-Band Exact
+                 Reducing-Subspace Splitting P_top = P_1 (+) P_2 (m = 2 at p = 4/3 and p = 3/2):
+                   * p = 4/3: full V4 enclosure [860425/100000, 21511/2500] (15 IV boxes)
+                              => d_v < 20/73 on mu in [0, 1616/10000], d_v < 0.87601 on mu >= 1616/10000
+                   * p = 3/2: full V4 enclosure [445337/100000, 890677/200000] (92 IV patches)
+                              => d_v < 2/3 on mu in [0, 9/40], d_v < 0.8301 on mu >= 9/40
 
 Invocation (strictly stdlib-only, no site-packages):
     python3 -B -S verify_all_exact_certificates.py
@@ -25,10 +37,12 @@ Every single mathematical decision uses exclusively Python's arbitrary-precision
 and `fractions.Fraction`. No `float` value ever enters any bound or assertion.
 """
 from fractions import Fraction
+import gzip
 import json
 import math
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -766,13 +780,1007 @@ def verify_suite4_tamper_and_algebra(upper_data, lower_data):
     print("  [PASS] Literal 2x2 noncommuting rational matrix check of canon(w) on D v = v passed!")
 
 
+# ==============================================================================
+# Suite 5: Theorem 17 Unconditional Continuous-Interval Zero-Float Bernstein
+#          Multi-Summand World Records (m = 3, 4 at p = 4/3, 3/2)
+# ==============================================================================
+
+def s5_bernstein_matrix_verified(D: int, E: int):
+    """Build exact rational M[j][r] and self-verify sum_j M[j][r] B_j^E(s) == (2s - 1)^r in Q[s]."""
+    assert E >= D >= 0
+    M = [[Fraction(0)] * (D + 1) for _ in range(E + 1)]
+    for r in range(D + 1):
+        for j in range(E + 1):
+            a_lo = max(0, j - (E - r))
+            a_hi = min(r, j)
+            num = 0
+            for a in range(a_lo, a_hi + 1):
+                sign = -1 if ((r - a) & 1) else 1
+                num += sign * math.comb(r, a) * math.comb(E - r, j - a)
+            M[j][r] = Fraction(num, math.comb(E, j))
+        lhs_s = [Fraction(0)] * (E + 1)
+        for k in range(r + 1):
+            lhs_s[k] = Fraction(((-1) ** (r - k)) * (2 ** k) * math.comb(r, k))
+        rhs_s = [Fraction(0)] * (E + 1)
+        for j in range(E + 1):
+            coef_j = M[j][r] * math.comb(E, j)
+            for t in range(E - j + 1):
+                rhs_s[j + t] += coef_j * Fraction(((-1) ** t) * math.comb(E - j, t))
+        assert lhs_s == rhs_s, f"Bernstein identity self-check failed at r={r}"
+    return M
+
+
+def s5_reduce_word(w: str) -> str:
+    while True:
+        w2 = w.replace('PP', 'P').replace('DP', 'PD')
+        if w2 == w:
+            return w2
+        w = w2
+
+
+def s5_canon_tracial(w: str) -> str:
+    w = s5_reduce_word(w)
+    if not w:
+        return ''
+    n = len(w)
+    best = None
+    for s in (w, w[::-1]):
+        for k in range(n):
+            rot = s5_reduce_word(s[k:] + s[:k])
+            if best is None or rot < best:
+                best = rot
+    return best
+
+
+def s5_gen_words_K(d_cnt: int, max_k: int, max_p: int = 1, exclude_pure_D: bool = False):
+    res = set()
+
+    def dfs(w, dc, kc, pc):
+        if dc == d_cnt:
+            rw = s5_reduce_word(w)
+            if not (exclude_pure_D and ('K' not in rw) and ('P' not in rw)):
+                res.add(rw)
+        if dc < d_cnt:
+            dfs(w + 'D', dc + 1, kc, pc)
+        if kc < max_k:
+            dfs(w + 'K', dc, kc + 1, pc)
+        if pc < max_p:
+            if not w or w[-1] == 'K':
+                dfs(w + 'P', dc, kc, pc + 1)
+
+    dfs('', 0, 0, 0)
+    return sorted(res, key=lambda s: (s.count('K'), len(s), s))
+
+
+def s5_p_add(a, b):
+    n = max(len(a), len(b))
+    return [(a[i] if i < len(a) else Fraction(0)) + (b[i] if i < len(b) else Fraction(0)) for i in range(n)]
+
+
+def s5_p_mul(a, b):
+    res = [Fraction(0)] * (len(a) + len(b) - 1)
+    for i, ai in enumerate(a):
+        if ai == 0:
+            continue
+        for j, bj in enumerate(b):
+            if bj == 0:
+                continue
+            res[i + j] += ai * bj
+    return res
+
+
+def s5_p_scale(c, a):
+    return [c * x for x in a]
+
+
+def s5_mul_nc(p1, p2):
+    d = {}
+    for c1, w1 in p1:
+        for c2, w2 in p2:
+            w = s5_reduce_word(w1 + w2)
+            pr = s5_p_mul(c1, c2)
+            d[w] = s5_p_add(d[w], pr) if w in d else pr
+    return [(c, w) for w, c in d.items() if any(x != 0 for x in c)]
+
+
+def s5_add_nc(*polys):
+    d = {}
+    for p in polys:
+        for c, w in p:
+            w2 = s5_reduce_word(w)
+            d[w2] = s5_p_add(d[w2], c) if w2 in d else list(c)
+    return [(c, w) for w, c in d.items() if any(x != 0 for x in c)]
+
+
+def s5_rebuild_delta_p43(h0: Fraction, h_hi: Fraction, m: int, deg: int):
+    F = Fraction
+    hp_d = [h0, F(1)]
+    t_d = [F(1) + h0, F(1)]
+    t2_d = s5_p_mul(t_d, t_d)
+    hpt2_d = s5_p_mul(hp_d, t2_d)
+    hpt_d = s5_p_mul(hp_d, t_d)
+    sp_d = s5_p_add(s5_p_mul(hp_d, hp_d), s5_p_scale(F(-1), hp_d))
+    one_d = [F(1)]
+    mone_d = [F(-1)]
+
+    g_terms = [
+        (s5_p_scale(F(-1), hpt2_d), 'KDD'), (s5_p_scale(F(-1), hpt2_d), 'DDK'),
+        (t2_d, 'DKD'),
+        (hpt_d, 'KDKD'), (hpt_d, 'KDDK'), (hpt_d, 'DKDK'),
+        (s5_p_scale(F(-1), hp_d), 'KDKDK'),
+    ]
+    D_p = [(one_d, 'D')]
+    dPhi = [(hp_d, 'KDD'), (hp_d, 'DDK'), (mone_d, 'DKD'), (mone_d, 'KDDK')]
+    Phi_p = s5_add_nc([(sp_d, 'DD')], [(s5_p_scale(F(-1), c), w) for c, w in dPhi])
+    commD_terms = s5_add_nc(s5_mul_nc(D_p, dPhi), s5_mul_nc(dPhi, [(mone_d, 'D')]))
+    commP_terms = s5_add_nc(s5_mul_nc([(one_d, 'P')], dPhi), s5_mul_nc(dPhi, [(mone_d, 'P')]))
+    target_terms = s5_add_nc([(s5_p_scale(F(m, m - 1), sp_d), 'PDDDD')], s5_mul_nc([(mone_d, 'DD')], dPhi))
+
+    P_p = [(one_d, 'P')]
+    IP_p = [(one_d, ''), (mone_d, 'P')]
+    K_p = [(one_d, 'K')]
+    Xhi_p = [([h_hi], ''), (mone_d, 'K')]
+    negPPhi = s5_mul_nc([(mone_d, 'P')], Phi_p)
+    posIPPhi = s5_mul_nc(IP_p, Phi_p)
+    PcPhi = s5_mul_nc(P_p, s5_add_nc([([F(1, 4)], 'DD')], Phi_p))
+
+    mx_K = (deg - 1) // 2
+    mx_0 = deg // 2
+    B2_K_all = s5_gen_words_K(2, mx_K, 1, False)
+    B2_K_noD = s5_gen_words_K(2, mx_K, 1, True)
+    B2_0_all = s5_gen_words_K(2, mx_0, 1, False)
+    B2_0_noD_noP = s5_gen_words_K(2, mx_0, 0, True)
+    c1 = [
+        ('C1(P,K)', P_p, K_p, B2_K_all), ('C1(P,Xhi)', P_p, Xhi_p, B2_K_all),
+        ('C1(I-P,K)', IP_p, K_p, B2_K_all), ('C1(I-P,Xhi)', IP_p, Xhi_p, B2_K_noD),
+        ('C1(P,P)', P_p, P_p, B2_0_all), ('C1(P,I-P)', P_p, IP_p, B2_0_all),
+        ('C1(I-P,I-P)', IP_p, IP_p, B2_0_noD_noP),
+    ]
+    oth = []
+    mx3 = (deg - 3) // 2
+    if mx3 >= 0:
+        B1_all = s5_gen_words_K(1, mx3, 1, False)
+        B1_noD = s5_gen_words_K(1, mx3, 1, True)
+        oth += [
+            ('C3(K,-P*Phi)', K_p, negPPhi, B1_all),
+            ('C3(Xhi,-P*Phi)', Xhi_p, negPPhi, B1_all),
+            ('C3(K,(I-P)*Phi)', K_p, posIPPhi, B1_all),
+        ]
+        if B1_noD:
+            oth.append(('C3(Xhi,(I-P)*Phi)', Xhi_p, posIPPhi, B1_noD))
+        oth += [
+            ('C3(K,P(D2/4+Phi))', K_p, PcPhi, B1_all),
+            ('C3(Xhi,P(D2/4+Phi))', Xhi_p, PcPhi, B1_all),
+        ]
+    mx4 = (deg - 2) // 2
+    if mx4 >= 0:
+        B0_all = s5_gen_words_K(0, mx4, 1, False)
+        B0_noD = s5_gen_words_K(0, mx4, 1, True)
+        PD2 = [(one_d, 'PDD')]
+        IPD2 = [(one_d, 'DD'), (mone_d, 'PDD')]
+        oth += [
+            ('C4(PD2,-P*Phi)', PD2, negPPhi, B0_all),
+            ('C4(PD2,P(D2/4+Phi))', PD2, PcPhi, B0_all),
+            ('C4(PD2,(I-P)*Phi)', PD2, posIPPhi, B0_all),
+            ('C4((I-P)D2,-P*Phi)', IPD2, negPPhi, B0_all),
+            ('C4((I-P)D2,P(D2/4+Phi))', IPD2, PcPhi, B0_all),
+        ]
+        if B0_noD:
+            oth.append(('C4((I-P)D2,(I-P)*Phi)', IPD2, posIPPhi, B0_noD))
+    mx6 = (deg - 3) // 2
+    if mx6 >= 0:
+        B0_a6 = s5_gen_words_K(0, mx6, 1, False)
+        B0_n6 = s5_gen_words_K(0, mx6, 1, True)
+        D2_negP = s5_mul_nc([(one_d, 'DD')], negPPhi)
+        D2_posIP = s5_mul_nc([(one_d, 'DD')], posIPPhi)
+        D2_Pc = s5_mul_nc([(one_d, 'DD')], PcPhi)
+        oth += [
+            ('C6(K,-PD2*Phi)', K_p, D2_negP, B0_a6),
+            ('C6(Xhi,-PD2*Phi)', Xhi_p, D2_negP, B0_a6),
+            ('C6(K,(I-P)D2*Phi)', K_p, D2_posIP, B0_a6),
+        ]
+        if B0_n6:
+            oth.append(('C6(Xhi,(I-P)D2*Phi)', Xhi_p, D2_posIP, B0_n6))
+        oth += [
+            ('C6(K,PD2(D2/4+Phi))', K_p, D2_Pc, B0_a6),
+            ('C6(Xhi,PD2(D2/4+Phi))', Xhi_p, D2_Pc, B0_a6),
+        ]
+
+    def prune_zero_diag(tmps):
+        out = []
+        for name, pL, pR, Bl in tmps:
+            kept = []
+            for u in Bl:
+                ur = u[::-1]
+                dw = {}
+                for cL, wL in pL:
+                    for cR, wR in pR:
+                        cw = s5_canon_tracial(wL + ur + wR + u)
+                        pr = s5_p_mul(cL, cR)
+                        dw[cw] = s5_p_add(dw[cw], pr) if cw in dw else pr
+                if any(any(x != 0 for x in poly) for poly in dw.values()):
+                    kept.append(u)
+            if kept:
+                out.append((name, pL, pR, kept))
+        return out
+
+    c1 = prune_zero_diag(c1)
+    oth = prune_zero_diag(oth)
+    W_g = s5_gen_words_K(2, max(0, deg - 3), max_p=1, exclude_pure_D=False)
+    W_cD = s5_gen_words_K(1, max(0, deg - 2), max_p=1, exclude_pure_D=False)
+    W_cP = s5_gen_words_K(2, max(0, deg - 2), max_p=1, exclude_pure_D=False)
+    return 3, 'PDDDD', 'DDDD', target_terms, c1, oth, [(W_g, g_terms), (W_cD, commD_terms), (W_cP, commP_terms)]
+
+
+def s5_rebuild_delta_p32(m0: Fraction, m_hi: Fraction, m: int, deg: int):
+    F = Fraction
+    mp_d = [m0, F(1)]
+    mp2_d = s5_p_mul(mp_d, mp_d)
+    Lam_mp_d = s5_p_mul(s5_p_add([F(1)], mp2_d), s5_p_add([F(1)], mp2_d))
+    sp_d = s5_p_add(s5_p_mul(mp2_d, mp_d), s5_p_scale(F(-1), mp_d))
+    one_d = [F(1)]
+    mone_d = [F(-1)]
+    c_32_Q = F(77, 200)
+    assert c_32_Q > 0 and c_32_Q ** 2 > F(4, 27)  # 77/200 > 2/(3*sqrt(3))
+
+    M_p = [(mp_d, ''), (mone_d, 'K')]
+    D_p = [(one_d, 'D')]
+    MDM = s5_mul_nc(s5_mul_nc(M_p, D_p), M_p)
+    S_p = s5_add_nc(D_p, MDM)
+    g_terms = s5_add_nc(
+        s5_mul_nc([(mp_d, '')], s5_mul_nc(S_p, S_p)),
+        s5_mul_nc([(s5_p_scale(F(-1), Lam_mp_d), 'D')], s5_mul_nc(M_p, D_p)),
+    )
+    assert all(w != 'DD' for _, w in g_terms)
+    Phi_p = s5_add_nc(
+        s5_mul_nc(MDM, s5_mul_nc(D_p, M_p)),
+        s5_mul_nc([(mone_d, 'D')], s5_mul_nc(M_p, D_p)),
+    )
+    dPhi = s5_add_nc([(sp_d, 'DD')], [(s5_p_scale(F(-1), c), w) for c, w in Phi_p])
+    assert all(w != 'DD' for _, w in dPhi)
+
+    commD_terms = s5_add_nc(s5_mul_nc(D_p, dPhi), s5_mul_nc(dPhi, [(mone_d, 'D')]))
+    commP_terms = s5_add_nc(s5_mul_nc([(one_d, 'P')], dPhi), s5_mul_nc(dPhi, [(mone_d, 'P')]))
+    target_terms = s5_add_nc([(s5_p_scale(F(m, m - 1), sp_d), 'PDDD')], s5_mul_nc([(mone_d, 'D')], dPhi))
+
+    P_p = [(one_d, 'P')]
+    IP_p = [(one_d, ''), (mone_d, 'P')]
+    K_p = [(one_d, 'K')]
+    Mhi_p = [([m_hi], ''), (mone_d, 'K')]
+    PD_p = [(one_d, 'PD')]
+    IPD_p = [(one_d, 'D'), (mone_d, 'PD')]
+    negPPhi = s5_mul_nc([(mone_d, 'P')], Phi_p)
+    posIPPhi = s5_mul_nc(IP_p, Phi_p)
+    PcPhi = s5_mul_nc(P_p, s5_add_nc([([c_32_Q], 'DD')], Phi_p))
+
+    mx1 = (deg - 1) // 2
+    mx0 = deg // 2
+    B1_all = s5_gen_words_K(1, mx1, 1, False)
+    B1_noD = s5_gen_words_K(1, mx1, 1, True)
+    B1_0all = s5_gen_words_K(1, mx0, 1, False)
+    B1_0noD = s5_gen_words_K(1, mx0, 1, True)
+    c1 = [
+        ('C1(PD,K)', PD_p, K_p, B1_all), ('C1(PD,Mhi)', PD_p, Mhi_p, B1_all),
+        ('C1((I-P)D,K)', IPD_p, K_p, B1_all), ('C1((I-P)D,Mhi)', IPD_p, Mhi_p, B1_noD),
+        ('C1(PD,P)', PD_p, P_p, B1_0all), ('C1(PD,I-P)', PD_p, IP_p, B1_0all),
+        ('C1((I-P)D,P)', IPD_p, P_p, B1_0all), ('C1((I-P)D,I-P)', IPD_p, IP_p, B1_0noD),
+    ]
+    oth = []
+    mx2a = (deg - 3) // 2
+    if mx2a >= 0:
+        B0_a = s5_gen_words_K(0, mx2a, 1, False)
+        B0_an = s5_gen_words_K(0, mx2a, 1, True)
+        oth += [
+            ('C2a(PD,-P*Phi)', PD_p, negPPhi, B0_a),
+            ('C2a(PD,P(cD2+Phi))', PD_p, PcPhi, B0_a),
+            ('C2a(PD,(I-P)*Phi)', PD_p, posIPPhi, B0_a),
+            ('C2a((I-P)D,-P*Phi)', IPD_p, negPPhi, B0_a),
+            ('C2a((I-P)D,P(cD2+Phi))', IPD_p, PcPhi, B0_a),
+        ]
+        if B0_an:
+            oth.append(('C2a((I-P)D,(I-P)*Phi)', IPD_p, posIPPhi, B0_an))
+    mx2b = (deg - 4) // 2
+    if mx2b >= 0:
+        B0_b = s5_gen_words_K(0, mx2b, 1, False)
+        B0_bn = s5_gen_words_K(0, mx2b, 1, True)
+        D_negP = s5_mul_nc(D_p, negPPhi)
+        D_posIP = s5_mul_nc(D_p, posIPPhi)
+        D_Pc = s5_mul_nc(D_p, PcPhi)
+        oth += [
+            ('C2b(K,-PD*Phi)', K_p, D_negP, B0_b),
+            ('C2b(Mhi,-PD*Phi)', Mhi_p, D_negP, B0_b),
+            ('C2b(K,(I-P)D*Phi)', K_p, D_posIP, B0_b),
+        ]
+        if B0_bn:
+            oth.append(('C2b(Mhi,(I-P)D*Phi)', Mhi_p, D_posIP, B0_bn))
+        oth += [
+            ('C2b(K,PD(cD2+Phi))', K_p, D_Pc, B0_b),
+            ('C2b(Mhi,PD(cD2+Phi))', Mhi_p, D_Pc, B0_b),
+        ]
+    W_g = s5_gen_words_K(1, max(0, deg - 4), max_p=1, exclude_pure_D=False)
+    W_cD = s5_gen_words_K(0, max(0, deg - 3), max_p=1, exclude_pure_D=False)
+    W_cP = s5_gen_words_K(1, max(0, deg - 3), max_p=1, exclude_pure_D=False)
+    return 5, 'PDDD', 'DDD', target_terms, c1, oth, [(W_g, g_terms), (W_cD, commD_terms), (W_cP, commP_terms)]
+
+
+def verify_one_s5_subinterval(p_str: str, m: int, deg: int, sc: dict, si: int):
+    """Independently verify one exact rational Bernstein continuous-interval certificate (0 floats)."""
+    h_lo = parse_frac(sc["h_lo"])
+    h_hi = parse_frac(sc["h_hi"])
+    assert h_lo > 1 and h_hi > h_lo, f"Invalid subinterval {si}: [{h_lo}, {h_hi}]"
+    h0 = (h_lo + h_hi) / 2
+    Delta = (h_hi - h_lo) / 2
+
+    if p_str == "4/3":
+        D_max, norm_word, pure_D_word, target_terms, c1_tmps, oth_tmps, eq_specs = s5_rebuild_delta_p43(h0, h_hi, m, deg)
+    else:
+        assert p_str == "3/2"
+        D_max, norm_word, pure_D_word, target_terms, c1_tmps, oth_tmps, eq_specs = s5_rebuild_delta_p32(h0, h_hi, m, deg)
+
+    # Deterministically filter oth_tmps and eq_specs to the C1-contained algebra (exact valid subset).
+    c1_vars = {s5_canon_tracial(norm_word)}
+    for _, tw in target_terms:
+        c1_vars.add(s5_canon_tracial(tw))
+    for _, pL, pR, Bl in c1_tmps:
+        for i, u in enumerate(Bl):
+            ur = u[::-1]
+            for j in range(i, len(Bl)):
+                for _, wL in pL:
+                    for _, wR in pR:
+                        c1_vars.add(s5_canon_tracial(wL + ur + wR + Bl[j]))
+    oth_filt = []
+    for name, pL, pR, Bl in oth_tmps:
+        kept = []
+        for u in Bl:
+            ur = u[::-1]
+            ok = True
+            for v in kept + [u]:
+                vr = v[::-1]
+                for _, wL in pL:
+                    for _, wR in pR:
+                        if (s5_canon_tracial(wL + ur + wR + v) not in c1_vars) or (
+                            s5_canon_tracial(wL + vr + wR + u) not in c1_vars
+                        ):
+                            ok = False
+                            break
+                    if not ok:
+                        break
+                if not ok:
+                    break
+            if ok:
+                kept.append(u)
+        if kept:
+            oth_filt.append((name, pL, pR, kept))
+    oth_tmps = oth_filt
+    eq_specs = [
+        ([w for w in words if all(s5_canon_tracial(w + tw) in c1_vars for _, tw in terms)], terms)
+        for words, terms in eq_specs
+    ]
+
+    vars_set = set(c1_vars)
+
+    def build_blocks(tmps, const_only: bool):
+        out = []
+        for name, pL, pR, Bl in tmps:
+            k = len(Bl)
+            if k == 0:
+                continue
+            entries = []
+            for i, u in enumerate(Bl):
+                ur = u[::-1]
+                for j in range(i, k):
+                    d_w = {}
+                    for cL, wL in pL:
+                        for cR, wR in pR:
+                            cw = s5_canon_tracial(wL + ur + wR + Bl[j])
+                            vars_set.add(cw)
+                            pr = s5_p_mul(cL, cR)
+                            d_w[cw] = s5_p_add(d_w[cw], pr) if cw in d_w else pr
+                    for cw, poly in d_w.items():
+                        if any(x != 0 for x in poly):
+                            if const_only:
+                                assert all(x == 0 for x in poly[1:])
+                                entries.append((i, j, cw, poly[0]))
+                            else:
+                                entries.append((i, j, cw, poly))
+            out.append((name, k, entries))
+        return out
+
+    c1_specs = build_blocks(c1_tmps, True)
+    oth_specs = build_blocks(oth_tmps, False)
+    eq_rows = []
+    for words, terms in eq_specs:
+        for w in words:
+            d = {}
+            for c_poly, tw in terms:
+                cw = s5_canon_tracial(w + tw)
+                vars_set.add(cw)
+                d[cw] = s5_p_add(d[cw], c_poly) if cw in d else list(c_poly)
+            items = [(kw, poly) for kw, poly in d.items() if any(x != 0 for x in poly)]
+            if items:
+                eq_rows.append(items)
+
+    assert s5_canon_tracial(pure_D_word) not in vars_set, "Pure D^(2*kappa) leaked into algebra!"
+    vars_list = sorted(vars_set)
+    idx = {w: i for i, w in enumerate(vars_list)}
+    n_vars = len(vars_list)
+    i_norm = idx[s5_canon_tracial(norm_word)]
+
+    E_bern = int(sc["E_bern"])
+    M_bern = s5_bernstein_matrix_verified(D_max, E_bern)
+    Delta_pows = [Delta ** r for r in range(D_max + 1)]
+
+    c_polys = [parse_frac(s) for s in sc["c_polys_Q"]]
+    assert len(c_polys) == D_max + 1
+    eq_pivs = sc["eq_pivots"]
+    alpha_Q = [parse_frac(s) for s in sc["alpha_Q"]]
+    assert len(eq_pivs) == len(alpha_Q)
+    assert all(isinstance(r_i, int) and 0 <= r_i < len(eq_rows) for r_i in eq_pivs)
+    Zoth_Q = [[[parse_frac(x) for x in row] for row in mat] for mat in sc["Zoth_Q"]]
+    Roth_Q = [[[parse_frac(x) for x in row] for row in mat] for mat in sc["R_oth_Q"]]
+    Zc1_polys = [[[[parse_frac(x) for x in row] for row in mat] for mat in d_list] for d_list in sc["Zc1_polys_Q"]]
+    Rc1_bern = [[[[parse_frac(x) for x in row] for row in mat] for mat in b_list] for b_list in sc["R_c1_bern_Q"]]
+    assert len(Zoth_Q) == len(oth_specs) and len(Roth_Q) == len(oth_specs)
+    assert len(Zc1_polys) == D_max + 1 and len(Rc1_bern) == E_bern + 1
+
+    # 1. Exact Bernstein positivity of c(delta) = sum_{j=0}^E c_bern[j] B_j^E(s) > 0 on all s in [0, 1]
+    c_bern = [sum(M_bern[j][r] * Delta_pows[r] * c_polys[r] for r in range(D_max + 1)) for j in range(E_bern + 1)]
+    c_mg = min(c_bern)
+    assert c_mg > 0, f"c_bern <= 0 on subinterval {si}"
+
+    # 2. Exact 0/1 polynomial identity for ALL powers r = 0..D_max and ALL monomials w (zero degree truncation!)
+    lhs = [[Fraction(0)] * n_vars for _ in range(D_max + 1)]
+    for c_poly, tw in target_terms:
+        assert len(c_poly) <= D_max + 1
+        vi = idx[s5_canon_tracial(tw)]
+        for r in range(len(c_poly)):
+            lhs[r][vi] += c_poly[r]
+    for ri, row_idx in enumerate(eq_pivs):
+        a = alpha_Q[ri]
+        if a == 0:
+            continue
+        for kw, poly in eq_rows[row_idx]:
+            assert len(poly) <= D_max + 1
+            vi = idx[kw]
+            for r in range(len(poly)):
+                lhs[r][vi] += a * poly[r]
+    for bi, (name, k, entries) in enumerate(oth_specs):
+        Zb = Zoth_Q[bi]
+        Rb = Roth_Q[bi]
+        assert len(Zb) == k and all(len(row) == k for row in Zb)
+        assert len(Rb) == k and all(len(row) == k for row in Rb)
+        for i in range(k):
+            for j in range(i + 1, k):
+                assert Zb[i][j] == Zb[j][i], f"Non-symmetric Zoth {name}"
+        for i, j, cw, poly in entries:
+            assert len(poly) <= D_max + 1
+            vi = idx[cw]
+            zv = Zb[i][i] if i == j else Fraction(2) * Zb[i][j]
+            for r in range(len(poly)):
+                lhs[r][vi] -= zv * poly[r]
+
+    rhs = [[Fraction(0)] * n_vars for _ in range(D_max + 1)]
+    for r in range(D_max + 1):
+        assert len(Zc1_polys[r]) == len(c1_specs)
+        rhs[r][i_norm] += c_polys[r]
+        for bi, (name, k, entries) in enumerate(c1_specs):
+            Zb = Zc1_polys[r][bi]
+            assert len(Zb) == k and all(len(row) == k for row in Zb)
+            for i in range(k):
+                for j in range(i + 1, k):
+                    assert Zb[i][j] == Zb[j][i], f"Non-symmetric Zc1 {name} r={r}"
+            for i, j, cw, val in entries:
+                vi = idx[cw]
+                rhs[r][vi] += val * Zb[i][i] if i == j else Fraction(2) * val * Zb[i][j]
+        assert all(lhs[r][v] == rhs[r][v] for v in range(n_vars)), f"Non-zero residual at sub {si} deg {r}!"
+
+    # 3. Exact Rump congruence + Gershgorin strict diagonal dominance on ALL oth & Bernstein control matrices
+    min_gersh = None
+    for bi, (name, k, _) in enumerate(oth_specs):
+        Zb = Zoth_Q[bi]
+        Rb = Roth_Q[bi]
+        RZ = [[sum(Rb[i][t] * Zb[t][j] for t in range(k)) for j in range(k)] for i in range(k)]
+        for i in range(k):
+            w_ii = sum(RZ[i][t] * Rb[i][t] for t in range(k))
+            off = sum(abs(sum(RZ[i][t] * Rb[j][t] for t in range(k))) for j in range(k) if j != i)
+            mg = w_ii - off
+            assert mg > 0, f"oth Gershgorin fail on sub {si} {name}"
+            if min_gersh is None or mg < min_gersh:
+                min_gersh = mg
+    for j in range(E_bern + 1):
+        assert len(Rc1_bern[j]) == len(c1_specs)
+        coeffs = [M_bern[j][r] * Delta_pows[r] for r in range(D_max + 1)]
+        for bi, (name, k, _) in enumerate(c1_specs):
+            Rb = Rc1_bern[j][bi]
+            assert len(Rb) == k and all(len(row) == k for row in Rb)
+            Zbj = [[sum(coeffs[r] * Zc1_polys[r][bi][ii][jj] for r in range(D_max + 1)) for jj in range(k)] for ii in range(k)]
+            RZ = [[sum(Rb[i][t] * Zbj[t][jj] for t in range(k)) for jj in range(k)] for i in range(k)]
+            for i in range(k):
+                w_ii = sum(RZ[i][t] * Rb[i][t] for t in range(k))
+                off = sum(abs(sum(RZ[i][t] * Rb[jj][t] for t in range(k))) for jj in range(k) if jj != i)
+                mg = w_ii - off
+                assert mg > 0, f"C1 Bernstein Gershgorin fail on sub {si} j={j} {name}"
+                if min_gersh is None or mg < min_gersh:
+                    min_gersh = mg
+
+    return h_lo, h_hi, c_mg, min_gersh
+
+
+def verify_suite5_multisummand_intervals():
+    print("\n" + "=" * 78)
+    print("SUITE 5: Theorem 17 Unconditional Continuous-Interval Bernstein World Records")
+    print("=" * 78)
+    cert_dir = os.path.join(HERE, "multisummand_interval_certs_v5")
+    expected_files = [
+        ("interval_qcert_p43_m3_d5.json.gz", "4/3", 3, 5, Fraction(1032736, 10**6), None),
+        ("interval_qcert_p43_m4_d5.json.gz", "4/3", 4, 5, Fraction(1043887, 10**6), None),
+        ("interval_qcert_p32_m3_d7.json.gz", "3/2", 3, 7, Fraction(1064447, 10**6), (Fraction(12, 5), Fraction(16079, 10000))),
+        ("interval_qcert_p32_m4_d7.json.gz", "3/2", 4, 7, Fraction(1086336, 10**6), (Fraction(1189, 500), Fraction(1631, 1000))),
+    ]
+    t_suite = time.time()
+    first_tamper_sample = None
+
+    for fname, exp_p, exp_m, exp_d, C_cap_hi, thm10b_wit in expected_files:
+        t0 = time.time()
+        path = os.path.join(cert_dir, fname)
+        with gzip.open(path, "rt", encoding="ascii") as fp:
+            data = json.load(fp)
+        p_str = data["p_str"]
+        m = int(data["m"])
+        deg = int(data["deg"])
+        assert (p_str, m, deg) == (exp_p, exp_m, exp_d), f"Metadata mismatch in {fname}"
+        h_start = parse_frac(data["h_start"])
+        h_end = parse_frac(data["h_end"])
+        subs = data["subintervals"]
+        assert h_start > 1 and h_end > h_start and len(subs) == int(data["n_subintervals"]) and len(subs) > 0
+
+        cur = h_start
+        min_c_all = None
+        min_g_all = None
+        for si, sc in enumerate(subs):
+            h_lo, h_hi, c_mg, g_mg = verify_one_s5_subinterval(p_str, m, deg, sc, si)
+            assert h_lo == cur, f"Non-contiguous subinterval {si} in {fname}: {h_lo} != {cur}"
+            cur = h_hi
+            if min_c_all is None or c_mg < min_c_all:
+                min_c_all = c_mg
+            if min_g_all is None or g_mg < min_g_all:
+                min_g_all = g_mg
+        assert cur == h_end, f"Interval end mismatch in {fname}: {cur} != {h_end}"
+
+        if first_tamper_sample is None:
+            first_tamper_sample = (p_str, m, deg, json.loads(json.dumps(subs[0])))
+
+        # Exact rational cap verification + exact integer round-UP of unconditional C_{p,m}(inf) bound!
+        if p_str == "4/3":
+            Lam_lo = ((1 + h_start) ** 3) / h_start
+            Lam_hi = ((1 + h_end) ** 3) / h_end
+            assert Lam_hi >= 8 * (C_cap_hi ** 4), f"Lam_hi below exact V4 Thm 10C cap in {fname}"
+            _, C_lo_hi = nth_root_bounds(Lam_lo / 8, 4, 80)
+            C_hi_lo, _ = nth_root_bounds(Lam_hi / 8, 4, 50)
+            cap_note = f"clears exact V4 Thm 10C cap ({fmt_dec(C_cap_hi, 6)}) up to C_hi>={fmt_dec(C_hi_lo, 6)}"
+        else:
+            Lam_lo = ((1 + h_start ** 2) ** 2) / h_start
+            Lam_hi = ((1 + h_end ** 2) ** 2) / h_end
+            assert Lam_hi >= 4 * (C_cap_hi ** 3), f"Lam_hi below V4 Thm 10B cap in {fname}"
+            # Exact zero-float 1-line V4 Theorem 10B witness refuting ALL Lam >= Lam_hi!
+            B_Q, g_Q = thm10b_wit
+            sp_end = h_end ** 3 - h_end
+            assert B_Q > 2 and g_Q > 0
+            assert g_Q + (B_Q ** 4) / (64 * g_Q) <= (B_Q - 2) * Lam_hi
+            assert (Lam_hi + g_Q) * sp_end / Fraction(m - 1) > (B_Q ** 2) / 4
+            _, C_lo_hi = nth_root_bounds(Lam_lo / 4, 3, 80)
+            C_hi_lo, _ = nth_root_bounds(Lam_hi / 4, 3, 50)
+            cap_note = f"zero-float Thm 10B witness (B={B_Q}, gam={g_Q}) refutes ALL Lam>=Lam_hi (C_hi>={fmt_dec(C_hi_lo, 6)})"
+
+        dt = time.time() - t0
+        print(f"  [PASS] {fname} (p={p_str}, m={m}, d={deg}, {len(subs):2d} exact-contiguous subintervals, {dt:.1f}s)")
+        print(f"         Interval [{h_start}, {h_end}] | Lam in [{fmt_dec(Lam_lo, 8)}, {fmt_dec(Lam_hi, 8)}] | {cap_note}")
+        print(f"         UNCONDITIONAL C_{{{p_str},{m}}}(inf) <= {fmt_dec(C_lo_hi, 10, round_up=True)} | 0/1 residual | min_c={fmt_dec(min_c_all, 6)} | min_Gersh={fmt_dec(min_g_all, 6)}")
+
+    # Suite 5 negative tamper test: perturb one rational entry in Zc1_polys_Q[0][0][0][0] -> MUST FAIL!
+    tp, tm, td, bad_sc = first_tamper_sample
+    bad_sc["Zc1_polys_Q"][0][0][0][0] = str(parse_frac(bad_sc["Zc1_polys_Q"][0][0][0][0]) + Fraction(1, 10**12))
+    caught = False
+    try:
+        verify_one_s5_subinterval(tp, tm, td, bad_sc, 0)
+    except AssertionError:
+        caught = True
+    assert caught, "Suite 5 tampered Zc1_polys_Q entry was NOT caught!"
+    print(f"  [PASS] Suite 5 negative tamper test caught immediately! (Total Suite 5 time: {time.time() - t_suite:.1f}s)")
+
+
+# ==============================================================================
+# Suite 6: Theorem 22 Unconditional Zero-Float Full-V4-Enclosure Top-Band Exact
+#          Reducing-Subspace Splitting P_top = P_1 (+) P_2 (p = 4/3 and p = 3/2)
+# ==============================================================================
+
+class S6IV:
+    """Exact rational interval [lo, hi] using fractions.Fraction exclusively (0 floats)."""
+    __slots__ = ("lo", "hi")
+
+    def __init__(self, lo, hi=None):
+        lo = Fraction(lo)
+        hi = lo if hi is None else Fraction(hi)
+        assert lo <= hi, f"bad S6IV: {lo} > {hi}"
+        self.lo = lo
+        self.hi = hi
+
+    def __add__(self, o):
+        o = o if isinstance(o, S6IV) else S6IV(o)
+        return S6IV(self.lo + o.lo, self.hi + o.hi)
+
+    def __radd__(self, o):
+        return self.__add__(o)
+
+    def __neg__(self):
+        return S6IV(-self.hi, -self.lo)
+
+    def __sub__(self, o):
+        o = o if isinstance(o, S6IV) else S6IV(o)
+        return S6IV(self.lo - o.hi, self.hi - o.lo)
+
+    def __rsub__(self, o):
+        return S6IV(o).__sub__(self)
+
+    def __mul__(self, o):
+        o = o if isinstance(o, S6IV) else S6IV(o)
+        ps = (self.lo * o.lo, self.lo * o.hi, self.hi * o.lo, self.hi * o.hi)
+        return S6IV(min(ps), max(ps))
+
+    def __rmul__(self, o):
+        return self.__mul__(o)
+
+    def __truediv__(self, o):
+        o = o if isinstance(o, S6IV) else S6IV(o)
+        assert o.lo > 0 or o.hi < 0, f"div by 0 in S6IV: [{o.lo}, {o.hi}]"
+        return self * S6IV(Fraction(1) / o.hi, Fraction(1) / o.lo)
+
+    def sq(self):
+        if self.lo >= 0:
+            return S6IV(self.lo * self.lo, self.hi * self.hi)
+        if self.hi <= 0:
+            return S6IV(self.hi * self.hi, self.lo * self.lo)
+        return S6IV(Fraction(0), max(self.lo * self.lo, self.hi * self.hi))
+
+
+def s6_verify_p43_symbolic_cancellation(Lam_q: Fraction, mu_q: Fraction, R_q: Fraction, xi1_q: Fraction):
+    eta1 = (R_q + 3 - Lam_q) / 2 - xi1_q
+    xi0 = xi1_q - (R_q * eta1 * eta1) / (2 * (xi1_q - 1))
+    xi = [xi0, xi1_q, Fraction(1)]
+
+    def eval_M(a, s2, t2, t3):
+        t1 = a + mu_q
+        s3 = (Lam_q - 4) * a - 2 * s2 - 1 - mu_q
+        s4 = Lam_q * t1 - a - s2 - 3 * t1 - 2 * mu_q * a - s3 - t2
+        diff_p = Lam_q * (t1 + mu_q * a - t2) + a + t1 + 2 * t2 + mu_q * a - s2 - s3 - s4
+        M1 = [
+            [1 + a, a + s2, s2 + s3],
+            [a + s2, t1 + s3, t1 + mu_q * a + s4],
+            [s2 + s3, t1 + mu_q * a + s4, t3 + diff_p],
+        ]
+        M2 = [
+            [R_q - 1, (R_q - 1) * a, (R_q - 1) * a],
+            [(R_q - 1) * a, R_q * s2 - t1, R_q * t1 - t2],
+            [(R_q - 1) * a, R_q * t1 - t2, R_q * t2 - t3],
+        ]
+        return M1, M2
+
+    def qf(M, v):
+        return sum(v[i] * M[i][j] * v[j] for i in range(3) for j in range(3))
+
+    M1_0, M2_0 = eval_M(Fraction(0), Fraction(0), Fraction(0), Fraction(0))
+    M1_a, M2_a = eval_M(Fraction(1), Fraction(0), Fraction(0), Fraction(0))
+    d1 = [[M1_a[i][j] - M1_0[i][j] for j in range(3)] for i in range(3)]
+    d2 = [[M2_a[i][j] - M2_0[i][j] for j in range(3)] for i in range(3)]
+    ca_no0 = qf(d1, xi) + qf(d2, [Fraction(0), eta1, Fraction(1)])
+    eta0 = -ca_no0 / (2 * (R_q - 1) * (eta1 + 1))
+    eta = [eta0, eta1, Fraction(1)]
+    c0 = qf(M1_0, xi) + qf(M2_0, eta)
+    for e_vec in [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)]:
+        M1_e, M2_e = eval_M(*(Fraction(z) for z in e_vec))
+        assert qf(M1_e, xi) + qf(M2_e, eta) - c0 == Fraction(0)
+    return c0
+
+
+def s6_r1_quad_iv(Lam_iv: S6IV, R_q: Fraction, xi1_q: Fraction):
+    R = S6IV(R_q)
+    xi1 = S6IV(xi1_q)
+    eta1 = (R + S6IV(3) - Lam_iv) / S6IV(2) - xi1
+    xi0 = xi1 - (R * eta1.sq()) / (S6IV(2) * (xi1 - S6IV(1)))
+    xi = [xi0, xi1, S6IV(1)]
+
+    def qf(M, v):
+        s = S6IV(0)
+        for i in range(3):
+            for j in range(3):
+                if M[i][j] != 0:
+                    s = s + v[i] * M[i][j] * v[j]
+        return s
+
+    M1_a0 = [[S6IV(1), S6IV(1), Lam_iv - S6IV(4)], [S6IV(1), Lam_iv - S6IV(3), S6IV(1)], [Lam_iv - S6IV(4), S6IV(1), S6IV(6)]]
+    M1_a1 = [[0, 0, 0], [0, 0, S6IV(-1)], [0, S6IV(-1), Lam_iv + S6IV(3)]]
+    p0 = qf(M1_a0, xi) - eta1.sq() + S6IV(2) * R * eta1
+    p1 = qf(M1_a1, xi)
+    denom = S6IV(2) * (R - S6IV(1)) * (eta1 + S6IV(1))
+    e0 = -p0 / denom
+    e1 = -p1 / denom
+    M1_00 = [[S6IV(1), 0, S6IV(-1)], [0, S6IV(-1), S6IV(1)], [S6IV(-1), S6IV(1), 0]]
+    M1_01 = [[0, 0, S6IV(-1)], [0, 0, Lam_iv - S6IV(1)], [S6IV(-1), Lam_iv - S6IV(1), S6IV(4)]]
+    m0 = qf(M1_00, xi)
+    m1 = qf(M1_01, xi)
+    A = (R - S6IV(1)) * e1.sq()
+    B = m1 + S6IV(2) * (R - S6IV(1)) * e0 * e1 - eta1.sq() + S6IV(2) * R * eta1
+    C = m0 + (R - S6IV(1)) * e0.sq()
+    return A, B, C
+
+
+def s6_eval_p32_mats(Lam, mu, R, a, s2, q2, q3, y1):
+    b = (1 + 2 * a + s2) / Lam
+    wH_D_wD = Lam * q2 - 3 * b - 2 * mu - mu * a
+    M_H = [[a, s2, b + mu], [s2, 1 + a + Lam * mu - y1, b + mu + mu * a], [b + mu, b + mu + mu * a, q2 + mu * b]]
+    M_D = [[1, a, b], [a, y1, wH_D_wD], [b, wH_D_wD, q3]]
+    M_R = [
+        [R - 1, (R - 1) * a, (R - 1) * b],
+        [(R - 1) * a, R * s2 - y1, R * (b + mu) - wH_D_wD],
+        [(R - 1) * b, R * (b + mu) - wH_D_wD, R * q2 - q3],
+    ]
+    M_M = [[b, a], [a, b + mu]]
+    return [M_H, M_D, M_R, M_M]
+
+
+def s6_mats_to_vec(ms):
+    out = []
+    for M in ms:
+        k = len(M)
+        for i in range(k):
+            for j in range(i, k):
+                out.append(M[i][j] if i == j else 2 * M[i][j])
+    return out
+
+
+def s6_vec_to_mats(y):
+    ms = []
+    idx = 0
+    for k in [3, 3, 3, 2]:
+        M = [[None] * k for _ in range(k)]
+        for i in range(k):
+            for j in range(i, k):
+                M[i][j] = M[j][i] = y[idx]
+                idx += 1
+        ms.append(M)
+    return ms
+
+
+def s6_invert_exact_q(M):
+    n = len(M)
+    A = [[Fraction(M[i][j]) for j in range(n)] + [Fraction(1 if i == j else 0) for j in range(n)] for i in range(n)]
+    for k in range(n):
+        p = next(r for r in range(k, n) if A[r][k] != 0)
+        A[k], A[p] = A[p], A[k]
+        piv = A[k][k]
+        A[k] = [x / piv for x in A[k]]
+        for r in range(n):
+            if r != k and A[r][k] != 0:
+                f = A[r][k]
+                A[r] = [A[r][j] - f * A[k][j] for j in range(2 * n)]
+    return [row[n:] for row in A]
+
+
+def s6_verify_p32_iv_box(Lam_iv: S6IV, mu_iv: S6IV, R_q: Fraction, piv_cols, free_vals_q):
+    R_iv = S6IV(R_q)
+    Lam_m = (Lam_iv.lo + Lam_iv.hi) / 2
+    mu_m = (mu_iv.lo + mu_iv.hi) / 2
+    free_cols = [c for c in range(21) if c not in piv_cols]
+
+    def exact_rows(Lq, mq):
+        m0 = s6_eval_p32_mats(Lq, mq, R_q, Fraction(0), Fraction(0), Fraction(0), Fraction(0), Fraction(0))
+        rs = []
+        for k in range(5):
+            pt = [Fraction(1) if j == k else Fraction(0) for j in range(5)]
+            mk = s6_eval_p32_mats(Lq, mq, R_q, *pt)
+            dk = [[[mk[m][i][j] - m0[m][i][j] for j in range(len(mk[m]))] for i in range(len(mk[m]))] for m in range(4)]
+            rs.append(s6_mats_to_vec(dk))
+        return m0, rs
+
+    m0_m, rows_m = exact_rows(Lam_m, mu_m)
+    P0 = s6_invert_exact_q([[rows_m[r][c] for c in piv_cols] for r in range(5)])
+    y0 = [Fraction(0)] * 21
+    for c, vq in zip(free_cols, free_vals_q):
+        y0[c] = vq
+    rhs0 = [-sum(rows_m[r][c] * y0[c] for c in free_cols) for r in range(5)]
+    for idx, c in enumerate(piv_cols):
+        y0[c] = sum(P0[idx][t] * rhs0[t] for t in range(5))
+    for r in range(5):
+        assert sum(rows_m[r][c] * y0[c] for c in range(21)) == Fraction(0)
+
+    # Exact 5-term rational basis decomposition in (Lam, mu, 1/Lam, mu/Lam)
+    _, r_L1 = exact_rows(Lam_m + 1, mu_m)
+    _, r_L2 = exact_rows(Lam_m + 2, mu_m)
+    _, r_m1 = exact_rows(Lam_m, mu_m + 1)
+    _, r_L1m1 = exact_rows(Lam_m + 1, mu_m + 1)
+    C_L = [[Fraction(0)] * 21 for _ in range(5)]
+    C_mu = [[Fraction(0)] * 21 for _ in range(5)]
+    C_inv = [[Fraction(0)] * 21 for _ in range(5)]
+    C_mi = [[Fraction(0)] * 21 for _ in range(5)]
+    for r in range(5):
+        for c in range(21):
+            mixed = (r_L1m1[r][c] - r_L1[r][c]) - (r_m1[r][c] - rows_m[r][c])
+            cMI = -mixed * Lam_m * (Lam_m + 1)
+            cM = (r_m1[r][c] - rows_m[r][c]) - cMI / Lam_m
+            d1 = r_L1[r][c] - rows_m[r][c]
+            d2 = r_L2[r][c] - rows_m[r][c]
+            cI_eff = (d2 - 2 * d1) * Lam_m * (Lam_m + 1) * (Lam_m + 2) / 2
+            cI = cI_eff - cMI * mu_m
+            cL = d1 + cI_eff / (Lam_m * (Lam_m + 1))
+            C_L[r][c] = cL
+            C_mu[r][c] = cM
+            C_inv[r][c] = cI
+            C_mi[r][c] = cMI
+    _, r_chk = exact_rows(Lam_m + 3, mu_m + 5)
+    for r in range(5):
+        for c in range(21):
+            pred = (
+                rows_m[r][c]
+                + C_L[r][c] * 3
+                + C_mu[r][c] * 5
+                + C_inv[r][c] * (Fraction(1) / (Lam_m + 3) - Fraction(1) / Lam_m)
+                + C_mi[r][c] * ((mu_m + 5) / (Lam_m + 3) - mu_m / Lam_m)
+            )
+            assert pred == r_chk[r][c], f"S6 basis check failed at ({r},{c})"
+
+    dL_iv = Lam_iv - S6IV(Lam_m)
+    dmu_iv = mu_iv - S6IV(mu_m)
+    dInv_iv = S6IV(Fraction(1)) / Lam_iv - S6IV(Fraction(1) / Lam_m)
+    dMI_iv = dmu_iv * S6IV(Fraction(1) / Lam_m) + S6IV(mu_m) * dInv_iv + dmu_iv * dInv_iv
+    r_iv = []
+    for r in range(5):
+        gL = sum(C_L[r][c] * y0[c] for c in range(21))
+        gM = sum(C_mu[r][c] * y0[c] for c in range(21))
+        gI = sum(C_inv[r][c] * y0[c] for c in range(21))
+        gMI = sum(C_mi[r][c] * y0[c] for c in range(21))
+        r_iv.append(-(S6IV(gL) * dL_iv + S6IV(gM) * dmu_iv + S6IV(gI) * dInv_iv + S6IV(gMI) * dMI_iv))
+
+    A5 = [[None] * 5 for _ in range(5)]
+    for i in range(5):
+        for j in range(5):
+            c = piv_cols[j]
+            mL = sum(P0[i][t] * C_L[t][c] for t in range(5))
+            mM = sum(P0[i][t] * C_mu[t][c] for t in range(5))
+            mI = sum(P0[i][t] * C_inv[t][c] for t in range(5))
+            mMI = sum(P0[i][t] * C_mi[t][c] for t in range(5))
+            A5[i][j] = S6IV(1 if i == j else 0) + S6IV(mL) * dL_iv + S6IV(mM) * dmu_iv + S6IV(mI) * dInv_iv + S6IV(mMI) * dMI_iv
+    b5 = [sum((S6IV(P0[i][t]) * r_iv[t] for t in range(5)), S6IV(0)) for i in range(5)]
+    for k in range(5):
+        piv = A5[k][k]
+        assert piv.lo > 0, f"S6 Krawczyk pivot not > 0: {piv.lo}"
+        A5[k] = [x / piv for x in A5[k]]
+        b5[k] = b5[k] / piv
+        for r in range(5):
+            if r != k:
+                f = A5[r][k]
+                A5[r] = [A5[r][j] - f * A5[k][j] for j in range(5)]
+                b5[r] = b5[r] - f * b5[k]
+
+    y_iv = [S6IV(y0[c]) for c in range(21)]
+    for idx, c in enumerate(piv_cols):
+        y_iv[c] = S6IV(y0[c]) + b5[idx]
+    Ys = s6_vec_to_mats(y_iv)
+    min_piv = None
+    for M in Ys:
+        n = len(M)
+        A = [[M[i][j] for j in range(n)] for i in range(n)]
+        for k in range(n):
+            pv = A[k][k]
+            assert pv.lo > 0, f"S6 LDL^T pivot not > 0: {pv.lo}"
+            min_piv = pv.lo if min_piv is None else min(min_piv, pv.lo)
+            for i in range(k + 1, n):
+                f = A[i][k] / pv
+                for j in range(k + 1, n):
+                    A[i][j] = A[i][j] - f * A[k][j]
+
+    Z0 = S6IV(0)
+    m0_iv = s6_eval_p32_mats(Lam_iv, mu_iv, R_iv, Z0, Z0, Z0, Z0, Z0)
+    c0_vec_iv = s6_mats_to_vec(m0_iv)
+    m0_vec_m = s6_mats_to_vec(m0_m)
+    c0_mid = sum(m0_vec_m[j] * y0[j] for j in range(21))
+    m0_diff_iv = [c0_vec_iv[j] - S6IV(m0_vec_m[j]) for j in range(21)]
+    c0_iv = S6IV(c0_mid) + sum((m0_diff_iv[j] * S6IV(y0[j]) for j in range(21)), S6IV(0))
+    for idx, c in enumerate(piv_cols):
+        c0_iv = c0_iv + c0_vec_iv[c] * b5[idx]
+    assert c0_iv.hi < 0, f"S6 c0 not < 0: {c0_iv.hi}"
+    return min_piv, c0_iv.hi
+
+
+def verify_suite6_top_band_splitting():
+    print("\n" + "=" * 78)
+    print("SUITE 6: Theorem 22 Zero-Float Full-V4-Enclosure Top-Band Exact Splitting")
+    print("=" * 78)
+    t_s6 = time.time()
+
+    # 6A. p = 4/3, m = 2: full V4 Theorem 12 enclosure [860425/100000, 21511/2500]
+    t0 = time.time()
+    Lam_lo_43 = Fraction(860425, 100000)
+    Lam_hi_43 = Fraction(21511, 2500)
+    R_43 = Fraction(73, 20)
+    xi1_43 = Fraction(-131, 200)
+    mu_hi_43 = Fraction(1616, 10000)
+    for Lq in [Lam_lo_43, (Lam_lo_43 + Lam_hi_43) / 2, Lam_hi_43]:
+        assert s6_verify_p43_symbolic_cancellation(Lq, mu_hi_43 / 2, R_43, xi1_43) < 0
+    k_sub = 15
+    step = (Lam_hi_43 - Lam_lo_43) / k_sub
+    worst_hi_43 = None
+    for j in range(k_sub):
+        sub_iv = S6IV(Lam_lo_43 + j * step, Lam_lo_43 + (j + 1) * step)
+        A, B, C = s6_r1_quad_iv(sub_iv, R_43, xi1_43)
+        assert A.lo > 0, f"S6 p=4/3 A not > 0 on sub {j}"
+        v0 = C
+        v1 = A * (mu_hi_43 * mu_hi_43) + B * mu_hi_43 + C
+        assert v0.hi < 0 and v1.hi < 0, f"S6 p=4/3 failed on sub {j}"
+        wh = max(v0.hi, v1.hi)
+        worst_hi_43 = wh if worst_hi_43 is None else max(worst_hi_43, wh)
+    g_lb_43 = Fraction(114155, 100000)
+    assert g_lb_43 * g_lb_43 - g_lb_43 < mu_hi_43
+    d_gap_ub_43 = Fraction(1) / g_lb_43
+    assert d_gap_ub_43 < Fraction(87601, 100000)
+    print(f"  [PASS] p=4/3 FULL V4 ENCLOSURE [{fmt_dec(Lam_lo_43, 5)}, {fmt_dec(Lam_hi_43, 5)}] (15 exact IV boxes, {time.time() - t0:.2f}s)")
+    print(f"         mu in [0, 1616/10000]: R=73/20 => d_v < 20/73 ({fmt_dec(Fraction(20, 73), 6, round_up=True)}) | worst c0_hi = {fmt_dec(worst_hi_43, 8)} < 0")
+    print(f"         mu >= 1616/10000:      g_+(1616/10000) > 114155/100000 => d_v < {fmt_dec(d_gap_ub_43, 6, round_up=True)} < 0.87601")
+
+    # 6B. p = 3/2, m = 2: full V4 Theorem 12 enclosure [445337/100000, 890677/200000]
+    t1 = time.time()
+    Lam_lo_32 = Fraction(445337, 100000)
+    Lam_hi_32 = Fraction(890677, 200000)
+    Lam_iv_32 = S6IV(Lam_lo_32, Lam_hi_32)
+    R_32 = Fraction(3, 2)
+    json_path = os.path.join(HERE, "top_band_gap_certs_v5", "p32_iv_patches.json")
+    with open(json_path, "r") as f:
+        patches = json.load(f)
+    cur = Fraction(0)
+    worst_piv_32 = None
+    worst_c0_32 = None
+    for idx, pt in enumerate(patches):
+        mlo = parse_frac(pt["mu_lo"])
+        mhi = parse_frac(pt["mu_hi"])
+        assert mlo == cur and mhi > mlo, f"S6 p=3/2 patch {idx} discontinuity: {mlo} != {cur}"
+        piv_cols = pt["piv_cols"]
+        free_vals = [parse_frac(s) for s in pt["free_vals"]]
+        mpiv, c0hi = s6_verify_p32_iv_box(Lam_iv_32, S6IV(mlo, mhi), R_32, piv_cols, free_vals)
+        worst_piv_32 = mpiv if worst_piv_32 is None else min(worst_piv_32, mpiv)
+        worst_c0_32 = c0hi if worst_c0_32 is None else max(worst_c0_32, c0hi)
+        cur = mhi
+    assert cur == Fraction(9, 40), f"S6 p=3/2 did not reach 9/40: {cur}"
+    m_lb_32 = Fraction(10976, 10000)
+    assert m_lb_32 ** 3 - m_lb_32 < Fraction(9, 40)
+    d_gap_ub_32 = Fraction(1) / (m_lb_32 * m_lb_32)
+    assert d_gap_ub_32 < Fraction(8301, 10000)
+    print(f"  [PASS] p=3/2 FULL V4 ENCLOSURE [{fmt_dec(Lam_lo_32, 6)}, {fmt_dec(Lam_hi_32, 6)}] ({len(patches)} exact IV patches, {time.time() - t1:.2f}s)")
+    print(f"         mu in [0, 9/40]: R=3/2 => d_v < 2/3 ({fmt_dec(Fraction(2, 3), 6, round_up=True)}) | min LDL^T piv = {fmt_dec(worst_piv_32, 8)} > 0 | worst c0_hi = {fmt_dec(worst_c0_32, 8)} < 0")
+    print(f"         mu >= 9/40:      m_+(9/40) > 10976/10000 => d_v < {fmt_dec(d_gap_ub_32, 6, round_up=True)} < 0.8301")
+
+    # 6C. Suite 6 negative tamper test: inflate R_32 = 3/2 -> 10 on patch 0 -> MUST FAIL!
+    pt0 = patches[0]
+    caught = False
+    try:
+        s6_verify_p32_iv_box(
+            Lam_iv_32, S6IV(parse_frac(pt0["mu_lo"]), parse_frac(pt0["mu_hi"])),
+            Fraction(10), pt0["piv_cols"], [parse_frac(s) for s in pt0["free_vals"]],
+        )
+    except AssertionError:
+        caught = True
+    assert caught, "Suite 6 negative tamper test was NOT caught!"
+    print(f"  [PASS] Suite 6 negative tamper test caught immediately! (Total Suite 6 time: {time.time() - t_s6:.2f}s)")
+
+
 def main():
+    t_all = time.time()
     verify_suite1_theorem4()
     lower_data = verify_suite2_lower_records()
     upper_data = verify_suite3_upper_bounds()
     verify_suite4_tamper_and_algebra(upper_data, lower_data)
+    verify_suite5_multisummand_intervals()
+    verify_suite6_top_band_splitting()
     print("\n" + "=" * 78)
-    print("ALL EXACT ZERO-FLOAT CERTIFICATES PASSED (SUITES 1-4, 0 FLOATS, STDLIB ONLY)!")
+    print(f"ALL EXACT ZERO-FLOAT CERTIFICATES PASSED (SUITES 1-6, 0 FLOATS, STDLIB ONLY, {time.time() - t_all:.1f}s)!")
     print("=" * 78)
 
 

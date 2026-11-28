@@ -4,7 +4,5 @@ __pycache__/
 *.log
 *.aux
 *.out
-zenodo_draft.json
-zenodo_published.json
-zenodo_v3_*.json
+zenodo_*.json
 mi20_verification_bundle.zip
